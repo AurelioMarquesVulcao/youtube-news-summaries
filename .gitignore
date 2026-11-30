@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+youtube_news_state.json
+ancap_su_last.json
