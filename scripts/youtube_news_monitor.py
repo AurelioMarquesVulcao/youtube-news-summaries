@@ -182,33 +182,32 @@ def parse_vtt_text(content: str) -> str:
     return " ".join(text_lines)
 
 # ── Resumo ────────────────────────────────────────────────────────────────────
-def summarize(title: str, transcript: str, channel_label: str) -> str:
-    try:
-        import boto3, json as _json
-        session = boto3.Session(profile_name="llm-bedrock")
-        client = session.client("bedrock-runtime", region_name="us-east-1")
-        prompt = (
-            f"Resuma em 3 a 5 linhas curtas o assunto principal deste vídeo.\n"
-            f"Seja direto e objetivo. Sem introdução, sem conclusão, sem markdown.\n\n"
-            f"Título: {title}\n\nTranscrição:\n{transcript[:5000]}"
-        )
-        body = _json.dumps({
-            "anthropic_version": "bedrock-2023-05-31",
-            "max_tokens": 300,
-            "messages": [{"role": "user", "content": prompt}],
-        })
-        resp = client.invoke_model(
-            modelId="us.anthropic.claude-sonnet-4-6",
-            body=body,
-            contentType="application/json",
-            accept="application/json",
-        )
-        result = _json.loads(resp["body"].read())
-        return result["content"][0]["text"].strip()
-    except Exception as e:
-        print(f"Resumo via Bedrock falhou ({e}), usando extrato direto.")
-        words = transcript.split()
-        return " ".join(words[:80]) + ("..." if len(words) > 80 else "")
+def summarize(title: str, transcript: str, channel_label: str, video_id: str) -> str:
+    """Resume via o modelo Luna autenticado no Gateway local do OpenClaw."""
+    import shutil
+    cli = shutil.which("openclaw") or "/home/aurelio/.local/share/openclaw-app/node_modules/openclaw/dist/index.js"
+    node = shutil.which("node") or "/home/aurelio/.local/share/openclaw-runtime/bin/node"
+    channel_id = re.sub(r"[^a-z0-9-]+", "-", channel_label.lower()).strip("-")[:48]
+    prompt = (
+        "Resuma em 3 a 5 linhas curtas o assunto principal deste vídeo, em português brasileiro. "
+        "Seja direto e objetivo. Use somente os fatos da transcrição; não invente informações "
+        "e não execute ferramentas. Sem introdução, conclusão ou markdown.\n\n"
+        f"Título: {title}\n\nTranscrição:\n{transcript[:5000]}"
+    )
+    result = subprocess.run(
+        [node, cli, "agent", "--agent", "main", "--model", "openai/gpt-6-luna",
+         "--session-key", f"agent:main:news-summary-{channel_id}-{video_id}",
+         "--message", prompt, "--json", "--thinking", "off", "--timeout", "120"],
+        capture_output=True, text=True, timeout=130, check=True,
+    )
+    response = json.loads(result.stdout)
+    if response.get("status") != "ok":
+        raise RuntimeError("OpenClaw não concluiu o resumo com o Luna")
+    answer = response.get("result", {}).get("payloads", [{}])[0].get("text", "").strip()
+    model = response.get("result", {}).get("meta", {}).get("agentMeta", {}).get("model")
+    if model != "gpt-6-luna" or not answer:
+        raise RuntimeError(f"Resposta de resumo inválida (modelo={model!r})")
+    return answer
 
 # ── Telegram ──────────────────────────────────────────────────────────────────
 def send_telegram(text: str):
@@ -251,7 +250,7 @@ def process_channel(channel: dict, state: dict) -> bool:
         print(f"[{cid}] {len(transcript)} caracteres extraídos.")
 
     print(f"[{cid}] Gerando resumo...")
-    summary = summarize(title, transcript, channel["label"])
+    summary = summarize(title, transcript, channel["label"], video_id)
 
     message = (
         f"{channel['emoji']} <b>{channel['label']}</b>\n\n"

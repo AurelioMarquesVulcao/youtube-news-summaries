@@ -153,23 +153,32 @@ def parse_vtt(content):
             seen.add(clean); result.append(clean)
     return " ".join(result)
 
-def summarize(title, transcript):
-    import boto3, json as _json
-    session = boto3.Session(profile_name="llm-bedrock")
-    client = session.client("bedrock-runtime", region_name="us-east-1")
-    body = _json.dumps({
-        "anthropic_version": "bedrock-2023-05-31",
-        "max_tokens": 300,
-        "messages": [{"role": "user", "content":
-            f"Resuma em até 3 frases curtas e objetivas, em português brasileiro. "
-            f"Sem introdução, conclusão ou markdown.\n\n"
-            f"Título: {title}\n\nTranscrição:\n{transcript[:5000]}"
-        }]
-    })
-    resp = client.invoke_model(
-        modelId="us.anthropic.claude-sonnet-4-6", body=body,
-        contentType="application/json", accept="application/json")
-    return _json.loads(resp["body"].read())["content"][0]["text"].strip()
+def summarize(title, transcript, channel_id, video_id):
+    """Resume via o modelo Luna autenticado no Gateway local do OpenClaw."""
+    import json as _json
+    import shutil
+    cli = shutil.which("openclaw") or os.path.expanduser("~/.local/share/openclaw-app/node_modules/openclaw/dist/index.js")
+    node = shutil.which("node") or "/home/aurelio/.local/share/openclaw-runtime/bin/node"
+    prompt = (
+        "Resuma em até 3 frases curtas e objetivas, em português brasileiro. "
+        "Sem introdução, conclusão ou markdown. Use somente os fatos da transcrição; "
+        "não invente informações e não execute ferramentas.\n\n"
+        f"Canal: {channel_id}\nTítulo: {title}\n\nTranscrição:\n{transcript[:5000]}"
+    )
+    result = subprocess.run(
+        [node, cli, "agent", "--agent", "main", "--model", "openai/gpt-6-luna",
+         "--session-key", f"agent:main:news-summary-{channel_id}-{video_id}",
+         "--message", prompt, "--json", "--thinking", "off", "--timeout", "120"],
+        capture_output=True, text=True, timeout=130, check=True,
+    )
+    response = _json.loads(result.stdout)
+    if response.get("status") != "ok":
+        raise RuntimeError("OpenClaw não concluiu o resumo com o Luna")
+    answer = response.get("result", {}).get("payloads", [{}])[0].get("text", "").strip()
+    model = response.get("result", {}).get("meta", {}).get("agentMeta", {}).get("model")
+    if model != "gpt-6-luna" or not answer:
+        raise RuntimeError(f"Resposta de resumo inválida (modelo={model!r})")
+    return answer
 
 def send_telegram(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -214,7 +223,7 @@ def main():
 
     print(f"[{cid}] Resumindo...")
     try:
-        summary = summarize(title, transcript)
+        summary = summarize(title, transcript, cid, video_id)
     except Exception as e:
         # Não perder notícias por indisponibilidade de credenciais/modelo Bedrock.
         # Mantém a entrega com um trecho da transcrição e tenta resumir na próxima execução.
