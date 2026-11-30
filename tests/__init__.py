@@ -1,0 +1,1 @@
+"""News processor unit tests."""
